@@ -1094,24 +1094,27 @@ void ABunny_Third_PersonCharacter::AttachToRope(ARopeActor* InRope, FName InBone
 
 	AttachedRopeActor = InRope;
 
-	// Resolve bone name to the closest one if none was detected
-	if (InBoneName.IsNone())
+	// Ensure we always attach to a bone that actually simulates physics
+	if (InBoneName.IsNone() || !InRope->RopeMesh->IsSimulatingPhysics(InBoneName))
 	{
-		InBoneName = InRope->RopeMesh->FindClosestBone(GetActorLocation());
+		InBoneName = InRope->GetClosestSimulatedBone(GetActorLocation());
 	}
 	RopeHitBoneName = InBoneName;
 
-	// Add impulse from character's entrance velocity
-	const FVector Impulse = GetCharacterMovement()->Velocity * 22.0f;
-	InRope->RopeMesh->AddImpulse(Impulse, RopeImpulseBone, true);
+	InRope->RopeMesh->SetMassScale(RopeHitBoneName, 4.0f);
+
+	// Apply realistic entrance momentum (1.0x instead of 22.0x) to the grabbed bone
+	const FVector EntranceVelocity = GetCharacterMovement()->Velocity;
+	InRope->RopeMesh->AddImpulse(EntranceVelocity, RopeHitBoneName, true);
 
 	GetCharacterMovement()->SetMovementMode(MOVE_Flying);
 	GetCharacterMovement()->StopMovementImmediately();
 	GetCharacterMovement()->GravityScale = 0.0f;
 	GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 
-	// Attach directly to the SkeletalMesh component at the specific bone
-	AttachToComponent(InRope->RopeMesh, FAttachmentTransformRules::SnapToTargetNotIncludingScale, RopeHitBoneName);
+	// Keep world rotation upright instead of snapping to the bone's twisting local axes
+	AttachToComponent(InRope->RopeMesh, FAttachmentTransformRules::KeepWorldTransform, RopeHitBoneName);
+	SetActorLocation(InRope->RopeMesh->GetSocketLocation(RopeHitBoneName));
 
 	GetMesh()->AddLocalRotation(RopeMeshRelativeRotation);
 	GetMesh()->AddLocalOffset(RopeMeshRelativeOffset);
@@ -1125,11 +1128,12 @@ void ABunny_Third_PersonCharacter::DetachFromRope()
 
 	bIsAttachedToRope = false;
 
-	// Inherit swinging linear velocity from rope mesh
 	FVector ExitVelocity = FVector::ZeroVector;
 	if (AttachedRopeActor && AttachedRopeActor->RopeMesh && RopeHitBoneName != NAME_None)
 	{
 		ExitVelocity = AttachedRopeActor->RopeMesh->GetPhysicsLinearVelocity(RopeHitBoneName);
+
+		AttachedRopeActor->RopeMesh->SetMassScale(RopeHitBoneName, 1.0f);
 	}
 
 	DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
@@ -1148,27 +1152,62 @@ void ABunny_Third_PersonCharacter::DetachFromRope()
 
 void ABunny_Third_PersonCharacter::TickRopeSwing(float DeltaTime)
 {
-	if (!AttachedRopeActor || !AttachedRopeActor->RopeMesh || CurrentMoveInput.IsNearlyZero())
+	if (!AttachedRopeActor || !AttachedRopeActor->RopeMesh || RopeHitBoneName.IsNone())
 	{
 		return;
 	}
 
-	FVector ForceVector = FVector::ZeroVector;
+	const FVector BoneLoc = AttachedRopeActor->RopeMesh->GetSocketLocation(RopeHitBoneName);
+	SetActorLocation(BoneLoc);
 
-	// Orient swing force relative to player's camera direction
+	// Smoothly face swing direction while staying upright (no pitch/roll twist)
+	const FVector RopeVel = AttachedRopeActor->RopeMesh->GetPhysicsLinearVelocity(RopeHitBoneName);
+	const FVector HorizVel(RopeVel.X, RopeVel.Y, 0.0f);
+	if (HorizVel.SizeSquared() > 2500.0f) // > 50 cm/s
+	{
+		const FRotator TargetYaw(0.0f, HorizVel.Rotation().Yaw, 0.0f);
+		SetActorRotation(FMath::RInterpTo(GetActorRotation(), TargetYaw, DeltaTime, 8.0f));
+	}
+
+	if (CurrentMoveInput.IsNearlyZero())
+	{
+		return;
+	}
+
+	FVector InputDir = FVector::ZeroVector;
 	if (Controller)
 	{
 		const FRotator YawRotation(0.f, Controller->GetControlRotation().Yaw, 0.f);
 		const FVector CamForward = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::X);
 		const FVector CamRight = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::Y);
-
-		ForceVector = (CamForward * CurrentMoveInput.Y + CamRight * CurrentMoveInput.X) * RopeSwingForceMultiplier;
+		InputDir = (CamForward * CurrentMoveInput.Y + CamRight * CurrentMoveInput.X).GetSafeNormal();
 	}
 	else
 	{
-		ForceVector.X = CurrentMoveInput.X * RopeSwingForceMultiplier;
-		ForceVector.Y = CurrentMoveInput.Y * RopeSwingForceMultiplier;
+		InputDir = FVector(CurrentMoveInput.Y, CurrentMoveInput.X, 0.0f).GetSafeNormal();
 	}
 
-	AttachedRopeActor->RopeMesh->AddForce(ForceVector, RopeSwingBone, true);
+	// Project input perpendicular to the rope axis so we push the swing arc instead of stretching the rope
+	const FVector RopeDir = (BoneLoc - AttachedRopeActor->GetAnchorLocation()).GetSafeNormal();
+	const FVector TangentialInput = FVector::VectorPlaneProject(InputDir, RopeDir).GetSafeNormal();
+
+	// Apply force to the grabbed bone and its immediate neighbors so the rope curves smoothly instead of kinking
+	const FVector ForceVector = TangentialInput * RopeSwingForceMultiplier;
+	const int32 HitIdx = AttachedRopeActor->RopeMesh->GetBoneIndex(RopeHitBoneName);
+	if (HitIdx != INDEX_NONE)
+	{
+		for (int32 Offset = -2; Offset <= 2; ++Offset)
+		{
+			const int32 Idx = HitIdx + Offset;
+			if (Idx >= 0 && Idx < AttachedRopeActor->RopeMesh->GetNumBones())
+			{
+				const FName NeighborBone = AttachedRopeActor->RopeMesh->GetBoneName(Idx);
+				if (AttachedRopeActor->RopeMesh->IsSimulatingPhysics(NeighborBone))
+				{
+					const float Weight = (Offset == 0) ? 1.0f : 0.5f;
+					AttachedRopeActor->RopeMesh->AddForce(ForceVector * Weight, NeighborBone, true);
+				}
+			}
+		}
+	}
 }

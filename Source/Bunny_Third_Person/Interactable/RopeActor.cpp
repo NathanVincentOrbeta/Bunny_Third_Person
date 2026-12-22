@@ -1,12 +1,7 @@
-// Fill out your copyright notice in the Description page of Project Settings.
-
-
 #include "Interactable/RopeActor.h"
 
-// Sets default values
 ARopeActor::ARopeActor()
 {
- 	// Set this actor to call Tick() every frame.  You can turn this off to improve performance if you don't need it.
 	PrimaryActorTick.bCanEverTick = false;
 
 	USceneComponent* AnchorComponent = CreateDefaultSubobject<USceneComponent>(TEXT("RopeAnchor"));
@@ -23,22 +18,50 @@ ARopeActor::ARopeActor()
 	RopeMesh->SetCollisionResponseToChannel(ECC_Pawn, ECR_Overlap);
 }
 
-// Called when the game starts or when spawned
 void ARopeActor::BeginPlay()
 {
 	Super::BeginPlay();
 
-	if (RopeMesh) 
-	{	
-		RopeMesh->SetAllBodiesBelowSimulatePhysics(PhysicsStartBone, true, true);
+	if (!RopeMesh) return;
+
+	if (RopeMesh->GetBoneIndex(PhysicsStartBone) == INDEX_NONE)
+	{
+		UE_LOG(LogTemp, Error, TEXT("ARopeActor '%s': PhysicsStartBone '%s' does not exist on RopeMesh!"),
+			*GetName(), *PhysicsStartBone.ToString());
+		return;
 	}
-	
+
+	RopeMesh->SetAllBodiesBelowSimulatePhysics(PhysicsStartBone, true, true);
+	RopeMesh->SetLinearDamping(0.25f);
+	RopeMesh->SetAngularDamping(1.5f);
 }
 
-// Called every frame
-void ARopeActor::Tick(float DeltaTime)
+FName ARopeActor::GetClosestSimulatedBone(const FVector& WorldLocation) const
 {
-	Super::Tick(DeltaTime);
+	if (!RopeMesh) return NAME_None;
 
+	FName ClosestBone = PhysicsStartBone;
+	float BestDistSq = TNumericLimits<float>::Max();
+
+	const int32 NumBones = RopeMesh->GetNumBones();
+	for (int32 i = 0; i < NumBones; ++i)
+	{
+		const FName BoneName = RopeMesh->GetBoneName(i);
+		if (RopeMesh->IsSimulatingPhysics(BoneName))
+		{
+			const float DistSq = FVector::DistSquared(WorldLocation, RopeMesh->GetSocketLocation(BoneName));
+			if (DistSq < BestDistSq)
+			{
+				BestDistSq = DistSq;
+				ClosestBone = BoneName;
+			}
+		}
+	}
+
+	return ClosestBone;
 }
 
+FVector ARopeActor::GetAnchorLocation() const
+{
+	return RopeMesh ? RopeMesh->GetSocketLocation(PhysicsStartBone) : GetActorLocation();
+}

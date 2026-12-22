@@ -258,13 +258,7 @@ protected:
 	float RopeTraceDuration = 1.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Movement|Rope")
-	float RopeSwingForceMultiplier = 35000.0f;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Movement|Rope")
-	FName RopeSwingBone = TEXT("Bone_018");
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Movement|Rope")
-	FName RopeImpulseBone = TEXT("Bone_084");
+	float RopeSwingForceMultiplier = 1800.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Movement|Rope")
 	FRotator RopeMeshRelativeRotation = FRotator(0.0f, 0.0f, 0.0f);
