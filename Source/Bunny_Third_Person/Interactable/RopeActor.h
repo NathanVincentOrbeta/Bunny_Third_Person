@@ -19,7 +19,7 @@ public:
 	USkeletalMeshComponent* RopeMesh;
 
 	UPROPERTY(EditDefaultsOnly, Category = "Rope")
-	FName PhysicsStartBone = TEXT("CableSegment_014");
+	FName PhysicsStartBone = TEXT("CableSegment_005");
 
 	/** Finds the closest bone that is actually simulating physics */
 	UFUNCTION(BlueprintCallable, Category = "Rope")
