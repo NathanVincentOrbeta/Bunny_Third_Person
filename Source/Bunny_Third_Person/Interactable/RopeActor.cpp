@@ -31,9 +31,17 @@ void ARopeActor::BeginPlay()
 		return;
 	}
 
-	RopeMesh->SetAllBodiesBelowSimulatePhysics(PhysicsStartBone, true, true);
-	RopeMesh->SetLinearDamping(0.25f);
-	RopeMesh->SetAngularDamping(1.5f);
+	// Simulate the bone order top to bottom
+	SimulatedBones.Reset();
+	const int32 NumBones = RopeMesh->GetNumBones();
+	for (int32 i = 0; i < NumBones; ++i) {
+		const FName BoneName = RopeMesh->GetBoneName(i);
+		if (RopeMesh->IsSimulatingPhysics(BoneName) &&
+			(BoneName == PhysicsStartBone || RopeMesh->BoneIsChildOf(BoneName, PhysicsStartBone)))
+		{
+			SimulatedBones.Add(BoneName);
+		}
+	}
 }
 
 FName ARopeActor::GetClosestSimulatedBone(const FVector& WorldLocation) const
@@ -42,6 +50,18 @@ FName ARopeActor::GetClosestSimulatedBone(const FVector& WorldLocation) const
 
 	FName ClosestBone = PhysicsStartBone;
 	float BestDistSq = TNumericLimits<float>::Max();
+
+	if (SimulatedBones.Num() > 0)
+	{
+		for (const FName& BoneName : SimulatedBones) {
+			const float DistSq = FVector::DistSquared(WorldLocation, RopeMesh->GetSocketLocation(BoneName));
+			if (DistSq < BestDistSq) {
+				BestDistSq = DistSq;
+				ClosestBone = BoneName;
+			}
+		}
+		return ClosestBone;
+	}
 
 	const int32 NumBones = RopeMesh->GetNumBones();
 	for (int32 i = 0; i < NumBones; ++i)

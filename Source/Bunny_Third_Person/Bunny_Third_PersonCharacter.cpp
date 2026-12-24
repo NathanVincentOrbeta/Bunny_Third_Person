@@ -215,8 +215,10 @@ void ABunny_Third_PersonCharacter::SetupPlayerInputComponent(UInputComponent* Pl
 	EnhancedInputComponent->BindAction(DashAction, ETriggerEvent::Canceled, this, &ABunny_Third_PersonCharacter::OnDashButtonReleased);
 
 	EnhancedInputComponent->BindAction(AttackAction, ETriggerEvent::Started, this, &ABunny_Third_PersonCharacter::DoAttack);
-	EnhancedInputComponent->BindAction(CrouchAction, ETriggerEvent::Started, this, &ABunny_Third_PersonCharacter::DoCrouch);
 
+	EnhancedInputComponent->BindAction(CrouchAction, ETriggerEvent::Started, this, &ABunny_Third_PersonCharacter::DoCrouch);
+	EnhancedInputComponent->BindAction(CrouchAction, ETriggerEvent::Completed, this, &ABunny_Third_PersonCharacter::OnCrouchButtonReleased);
+	EnhancedInputComponent->BindAction(CrouchAction, ETriggerEvent::Canceled, this, &ABunny_Third_PersonCharacter::OnCrouchButtonReleased);
 
 }
 
@@ -439,6 +441,11 @@ void ABunny_Third_PersonCharacter::DoGrab()
 // -----------------------------------------------------------------------------
 void ABunny_Third_PersonCharacter::DoCrouch()
 {
+	if (bIsAttachedToRope) {
+		bIsClimbingDownRope = true;
+		return;
+	}
+	
 	if (bIsGroundPounding) return;
 
 	const float CurrentTime = GetWorld()->GetTimeSeconds();
@@ -460,6 +467,11 @@ void ABunny_Third_PersonCharacter::DoCrouch()
 	{
 		Crouch();
 	}
+}
+
+void ABunny_Third_PersonCharacter::OnCrouchButtonReleased()
+{
+	bIsClimbingDownRope = false;
 }
 
 void ABunny_Third_PersonCharacter::StartGroundPound()
@@ -489,6 +501,12 @@ void ABunny_Third_PersonCharacter::StopGroundPound()
 // -----------------------------------------------------------------------------
 void ABunny_Third_PersonCharacter::OnDashButtonPressed()
 {
+	if (bIsAttachedToRope)
+	{
+		bIsClimbingUpRope = true;
+		return;
+	}
+
 	if (bIsDashing || bIsGroundPounding) return;
 
 	GetWorldTimerManager().SetTimer(
@@ -497,8 +515,14 @@ void ABunny_Third_PersonCharacter::OnDashButtonPressed()
 
 void ABunny_Third_PersonCharacter::OnDashButtonReleased()
 {
+	bIsClimbingUpRope = false;
+
 	const bool bWasTap = GetWorldTimerManager().IsTimerActive(HoldToRunTimerHandle);
 	GetWorldTimerManager().ClearTimer(HoldToRunTimerHandle);
+
+	if (bIsAttachedToRope) {
+		return;
+	}
 
 	if (bIsSprinting)
 	{
@@ -823,8 +847,10 @@ void ABunny_Third_PersonCharacter::DropFromLedge()
 {
 	if (!bIsLedgeHanging) return;
 
+	
 	bIsLedgeHanging = false;
 	bCanLedgeGrab = false;
+	GetWorldTimerManager().ClearTimer(RopeAutoClimbTimerHandle);
 
 	GetCharacterMovement()->SetMovementMode(MOVE_Falling);
 	GetCharacterMovement()->GravityScale = DefaultGravityScale;
@@ -841,6 +867,7 @@ void ABunny_Third_PersonCharacter::ClimbUpLedge()
 	bIsLedgeHanging = false;
 	bCanLedgeGrab = true;
 	GetWorldTimerManager().ClearTimer(LedgeCooldownTimerHandle);
+	GetWorldTimerManager().ClearTimer(RopeAutoClimbTimerHandle);
 
 	const float CapsuleHalfHeight = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
 	const float CapsuleRadius = GetCapsuleComponent()->GetScaledCapsuleRadius();
@@ -1092,6 +1119,9 @@ void ABunny_Third_PersonCharacter::AttachToRope(ARopeActor* InRope, FName InBone
 {
 	if (!InRope || !InRope->RopeMesh) return;
 
+	if (bIsSprinting) StopSprint();
+	if (bIsCrouched) UnCrouch();
+
 	AttachedRopeActor = InRope;
 
 	// Ensure we always attach to a bone that actually simulates physics
@@ -1101,9 +1131,16 @@ void ABunny_Third_PersonCharacter::AttachToRope(ARopeActor* InRope, FName InBone
 	}
 	RopeHitBoneName = InBoneName;
 
+	const TArray<FName>& SimBones = InRope->GetSimulatedBones();
+	const int32 FoundIdx = SimBones.IndexOfByKey(RopeHitBoneName);
+	RopeChainPosition = (FoundIdx != INDEX_NONE) ? static_cast<float>(FoundIdx) : 0.0f;
+	RopeAttachElapsed = 0.0f;
+	bIsClimbingUpRope = false;
+	bIsClimbingDownRope = false;
+
 	InRope->RopeMesh->SetMassScale(RopeHitBoneName, 4.0f);
 
-	// Apply realistic entrance momentum (1.0x instead of 22.0x) to the grabbed bone
+	// Apply realistic entrance momentum to the grabbed bone
 	const FVector EntranceVelocity = GetCharacterMovement()->Velocity;
 	InRope->RopeMesh->AddImpulse(EntranceVelocity, RopeHitBoneName, true);
 
@@ -1127,12 +1164,14 @@ void ABunny_Third_PersonCharacter::DetachFromRope()
 	if (!bIsAttachedToRope) return;
 
 	bIsAttachedToRope = false;
+	bIsClimbingUpRope = false;
+	bIsClimbingDownRope = false;
+	GetWorldTimerManager().ClearTimer(RopeAutoClimbTimerHandle);
 
 	FVector ExitVelocity = FVector::ZeroVector;
 	if (AttachedRopeActor && AttachedRopeActor->RopeMesh && RopeHitBoneName != NAME_None)
 	{
 		ExitVelocity = AttachedRopeActor->RopeMesh->GetPhysicsLinearVelocity(RopeHitBoneName);
-
 		AttachedRopeActor->RopeMesh->SetMassScale(RopeHitBoneName, 1.0f);
 	}
 
@@ -1150,6 +1189,125 @@ void ABunny_Third_PersonCharacter::DetachFromRope()
 	RopeHitBoneName = NAME_None;
 }
 
+bool ABunny_Third_PersonCharacter::DetectLedgeFromRopeTop(
+	FVector& OutLedgeLoc,
+	FVector& OutWallNormal,
+	UPrimitiveComponent*& OutHitComponent) const
+{
+	OutHitComponent = nullptr;
+
+	TArray<FVector> SearchDirs;
+	SearchDirs.Reserve(9);
+
+	const FVector Forward = GetActorForwardVector().GetSafeNormal2D();
+	if (!Forward.IsNearlyZero())
+	{
+		SearchDirs.Add(Forward);
+	}
+	for (int32 i = 0; i < 8; ++i)
+	{
+		const float AngleRad = FMath::DegreesToRadians(i * 45.0f);
+		SearchDirs.Add(FVector(FMath::Cos(AngleRad), FMath::Sin(AngleRad), 0.0f));
+	}
+
+	// Cover a wider vertical range so thin platforms above the top rope bone are still detected
+	const float HeightOffsets[] = { 30.0f, 70.0f, 100.0f, 0.0f, -20.0f };
+	const float Reach = FMath::Max(LedgeGrabForwardReach, RopeTopLedgeReach);
+	const float CapsuleHalfHeight = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+
+	FCollisionQueryParams CeilingParams(FName(TEXT("RopeLedgeCeilingCheck")), true, this);
+	CeilingParams.AddIgnoredActor(this);
+	if (HeldGrabObject)
+	{
+		CeilingParams.AddIgnoredActor(HeldGrabObject);
+	}
+	if (AttachedRopeActor)
+	{
+		CeilingParams.AddIgnoredActor(AttachedRopeActor);
+	}
+
+	for (const float HeightOffset : HeightOffsets)
+	{
+		const FVector RayStart = GetActorLocation() + FVector(0.0f, 0.0f, HeightOffset);
+		for (const FVector& Dir : SearchDirs)
+		{
+			FHitResult WallHit, LedgeHit;
+			if (!TraceLedgeSurface(RayStart, Dir, Reach, WallHit, LedgeHit))
+			{
+				continue;
+			}
+
+			// 1. Ensure there is no floor/ceiling directly above the player (on the open-air side of the wall)
+			FHitResult PlayerCeilingHit;
+			const FVector PlayerUpStart = GetActorLocation() + (WallHit.Normal * 20.0f);
+			const FVector PlayerUpEnd = FVector(PlayerUpStart.X, PlayerUpStart.Y, LedgeHit.ImpactPoint.Z + CapsuleHalfHeight);
+			if (GetWorld()->LineTraceSingleByChannel(PlayerCeilingHit, PlayerUpStart, PlayerUpEnd, ECC_WorldStatic, CeilingParams))
+			{
+				if (PlayerCeilingHit.ImpactNormal.Z < -0.5f)
+				{
+					continue;
+				}
+			}
+
+			// 2. Ensure the rope's top anchor is not under a ceiling/floor (like the middle-underside rope)
+			if (AttachedRopeActor)
+			{
+				FHitResult AnchorCeilingHit;
+				const FVector AnchorLoc = AttachedRopeActor->GetAnchorLocation();
+				const FVector AnchorUpEnd = FVector(AnchorLoc.X, AnchorLoc.Y, LedgeHit.ImpactPoint.Z + CapsuleHalfHeight);
+				if (GetWorld()->LineTraceSingleByChannel(AnchorCeilingHit, AnchorLoc, AnchorUpEnd, ECC_WorldStatic, CeilingParams))
+				{
+					if (AnchorCeilingHit.ImpactNormal.Z < -0.5f && AnchorCeilingHit.ImpactPoint.Z < LedgeHit.ImpactPoint.Z)
+					{
+						continue;
+					}
+				}
+			}
+
+			OutLedgeLoc = LedgeHit.ImpactPoint;
+			OutWallNormal = WallHit.Normal;
+			OutHitComponent = WallHit.GetComponent() ? WallHit.GetComponent() : LedgeHit.GetComponent();
+			return true;
+		}
+	}
+
+	return false;
+}
+
+bool ABunny_Third_PersonCharacter::CheckRopeBottomGroundDetach() const
+{
+	const float CapsuleHalfHeight = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+	const float CheckDist = bIsClimbingDownRope
+		? RopeGroundDetachDistance
+		: FMath::Min(RopeGroundDetachDistance, 15.0f);
+
+	const FVector TraceStart = GetActorLocation();
+	const FVector TraceEnd = TraceStart - FVector(0.0f, 0.0f, CapsuleHalfHeight + CheckDist);
+
+	FCollisionQueryParams QueryParams(FName(TEXT("RopeGroundDetachTrace")), false, this);
+	QueryParams.AddIgnoredActor(this);
+	if (AttachedRopeActor)
+	{
+		QueryParams.AddIgnoredActor(AttachedRopeActor);
+	}
+	if (HeldGrabObject)
+	{
+		QueryParams.AddIgnoredActor(HeldGrabObject);
+	}
+
+	FCollisionObjectQueryParams ObjectParams;
+	ObjectParams.AddObjectTypesToQuery(ECC_WorldStatic);
+	ObjectParams.AddObjectTypesToQuery(ECC_WorldDynamic);
+
+	FHitResult GroundHit;
+	if (GetWorld()->LineTraceSingleByObjectType(GroundHit, TraceStart, TraceEnd, ObjectParams, QueryParams))
+	{
+		return GroundHit.ImpactNormal.Z >= 0.7f;
+	}
+
+	return false;
+}
+
 void ABunny_Third_PersonCharacter::TickRopeSwing(float DeltaTime)
 {
 	if (!AttachedRopeActor || !AttachedRopeActor->RopeMesh || RopeHitBoneName.IsNone())
@@ -1157,11 +1315,112 @@ void ABunny_Third_PersonCharacter::TickRopeSwing(float DeltaTime)
 		return;
 	}
 
-	const FVector BoneLoc = AttachedRopeActor->RopeMesh->GetSocketLocation(RopeHitBoneName);
-	SetActorLocation(BoneLoc);
+	RopeAttachElapsed += DeltaTime;
+	USkeletalMeshComponent* RopeMesh = AttachedRopeActor->RopeMesh;
+	const TArray<FName>& SimBones = AttachedRopeActor->GetSimulatedBones();
+
+	FVector BoneLoc = RopeMesh->GetSocketLocation(RopeHitBoneName);
+
+	if (SimBones.Num() > 0)
+	{
+		const int32 MaxIdx = SimBones.Num() - 1;
+		RopeChainPosition = FMath::Clamp(RopeChainPosition, 0.0f, static_cast<float>(MaxIdx));
+
+		// Smoothly climb up (Shift) or down (Ctrl) along the simulated bone chain
+		if (bIsClimbingUpRope != bIsClimbingDownRope)
+		{
+			const int32 CurFloor = FMath::Clamp(FMath::FloorToInt(RopeChainPosition), 0, FMath::Max(0, MaxIdx - 1));
+			const int32 CurNext = FMath::Min(CurFloor + 1, MaxIdx);
+
+			float SegmentLength = 20.0f;
+			if (CurFloor != CurNext)
+			{
+				SegmentLength = FVector::Dist(
+					RopeMesh->GetSocketLocation(SimBones[CurFloor]),
+					RopeMesh->GetSocketLocation(SimBones[CurNext]));
+			}
+			SegmentLength = FMath::Max(SegmentLength, 1.0f);
+
+			const float DeltaIndex = (RopeClimbSpeed * DeltaTime) / SegmentLength;
+			if (bIsClimbingUpRope)
+			{
+				RopeChainPosition = FMath::Max(0.0f, RopeChainPosition - DeltaIndex);
+			}
+			else
+			{
+				RopeChainPosition = FMath::Min(static_cast<float>(MaxIdx), RopeChainPosition + DeltaIndex);
+			}
+		}
+
+		// Transfer mass scale & attachment when crossing to a new bone
+		const int32 NearestIdx = FMath::Clamp(FMath::RoundToInt(RopeChainPosition), 0, MaxIdx);
+		const FName NewBone = SimBones[NearestIdx];
+		if (NewBone != RopeHitBoneName)
+		{
+			RopeMesh->SetMassScale(RopeHitBoneName, 1.0f);
+			RopeHitBoneName = NewBone;
+			RopeMesh->SetMassScale(RopeHitBoneName, 4.0f);
+			AttachToComponent(RopeMesh, FAttachmentTransformRules::KeepWorldTransform, RopeHitBoneName);
+		}
+
+		const int32 IdxA = FMath::FloorToInt(RopeChainPosition);
+		const int32 IdxB = FMath::Min(IdxA + 1, MaxIdx);
+		const float Alpha = RopeChainPosition - static_cast<float>(IdxA);
+		BoneLoc = FMath::Lerp(
+			RopeMesh->GetSocketLocation(SimBones[IdxA]),
+			RopeMesh->GetSocketLocation(SimBones[IdxB]),
+			Alpha);
+
+		SetActorLocation(BoneLoc);
+
+		// At top of rope while climbing up -> grab ledge and climb up if an edge is nearby
+		if (bIsClimbingUpRope && RopeChainPosition <= RopeTopLedgeThreshold)
+		{
+			FVector FoundLedge, FoundWallNormal;
+			UPrimitiveComponent* FoundComponent = nullptr;
+			if (DetectLedgeFromRopeTop(FoundLedge, FoundWallNormal, FoundComponent))
+			{
+				DetachFromRope();
+				StartLedgeGrab(FoundLedge, FoundWallNormal, FoundComponent);
+
+				if (bAutoClimbLedgeAtRopeTop)
+				{
+					if (RopeTopAutoClimbDelay <= 0.0f)
+					{
+						ClimbUpLedge();
+					}
+					else
+					{
+						GetWorldTimerManager().SetTimer(
+							RopeAutoClimbTimerHandle,
+							this,
+							&ABunny_Third_PersonCharacter::ClimbUpLedge,
+							RopeTopAutoClimbDelay,
+							false);
+					}
+				}
+				return;
+			}
+		}
+
+		// At bottom of rope -> let go if close to / touching ground
+		if (RopeChainPosition >= static_cast<float>(MaxIdx) - RopeBottomGroundThreshold &&
+			(bIsClimbingDownRope || RopeAttachElapsed >= 0.3f))
+		{
+			if (CheckRopeBottomGroundDetach())
+			{
+				DetachFromRope();
+				return;
+			}
+		}
+	}
+	else
+	{
+		SetActorLocation(BoneLoc);
+	}
 
 	// Smoothly face swing direction while staying upright (no pitch/roll twist)
-	const FVector RopeVel = AttachedRopeActor->RopeMesh->GetPhysicsLinearVelocity(RopeHitBoneName);
+	const FVector RopeVel = RopeMesh->GetPhysicsLinearVelocity(RopeHitBoneName);
 	const FVector HorizVel(RopeVel.X, RopeVel.Y, 0.0f);
 	if (HorizVel.SizeSquared() > 2500.0f) // > 50 cm/s
 	{
@@ -1193,19 +1452,19 @@ void ABunny_Third_PersonCharacter::TickRopeSwing(float DeltaTime)
 
 	// Apply force to the grabbed bone and its immediate neighbors so the rope curves smoothly instead of kinking
 	const FVector ForceVector = TangentialInput * RopeSwingForceMultiplier;
-	const int32 HitIdx = AttachedRopeActor->RopeMesh->GetBoneIndex(RopeHitBoneName);
+	const int32 HitIdx = RopeMesh->GetBoneIndex(RopeHitBoneName);
 	if (HitIdx != INDEX_NONE)
 	{
 		for (int32 Offset = -2; Offset <= 2; ++Offset)
 		{
 			const int32 Idx = HitIdx + Offset;
-			if (Idx >= 0 && Idx < AttachedRopeActor->RopeMesh->GetNumBones())
+			if (Idx >= 0 && Idx < RopeMesh->GetNumBones())
 			{
-				const FName NeighborBone = AttachedRopeActor->RopeMesh->GetBoneName(Idx);
-				if (AttachedRopeActor->RopeMesh->IsSimulatingPhysics(NeighborBone))
+				const FName NeighborBone = RopeMesh->GetBoneName(Idx);
+				if (RopeMesh->IsSimulatingPhysics(NeighborBone))
 				{
 					const float Weight = (Offset == 0) ? 1.0f : 0.5f;
-					AttachedRopeActor->RopeMesh->AddForce(ForceVector * Weight, NeighborBone, true);
+					RopeMesh->AddForce(ForceVector * Weight, NeighborBone, true);
 				}
 			}
 		}

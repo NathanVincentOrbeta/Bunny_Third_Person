@@ -29,6 +29,13 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Rope")
 	FVector GetAnchorLocation() const;
 
+	/** Return the ordered chain of physics bones from top to botton **/
+	UFUNCTION(BlueprintPure, Category = "Rope")
+	const TArray<FName>& GetSimulatedBones() const { return SimulatedBones; }
+
 protected:
 	virtual void BeginPlay() override;
+
+	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Rope")
+	TArray<FName> SimulatedBones;
 };

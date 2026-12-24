@@ -266,7 +266,33 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Movement|Rope")
 	FVector RopeMeshRelativeOffset = FVector(0.0f, 0.0f, -50.0f);
 
-	UFUNCTION(BlueprintCallable, Category = "Movement|Rope")
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Movement|Rope")
+	bool bIsClimbingUpRope = false;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Movement|Rope")
+	bool bIsClimbingDownRope = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Movement|Rope", meta = (ClampMin = "10.0"))
+	float RopeClimbSpeed = 250.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Movement|Rope", meta = (ClampMin = "0.0"))
+	float RopeGroundDetachDistance = 50.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Movement|Rope", meta = (ClampMin = "10.0"))
+	float RopeTopLedgeReach = 100.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Movement|Rope", meta = (ClampMin = "0.0"))
+	float RopeTopLedgeThreshold = 0.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Movement|Rope", meta = (ClampMin = "0.0"))
+	float RopeBottomGroundThreshold = 0.5f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Movement|Rope")
+	bool bAutoClimbLedgeAtRopeTop = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Movement|Rope", meta = (ClampMin = "0.0"))
+	float RopeTopAutoClimbDelay = 0.0f;
+
 	bool TryGrabRope();
 
 	void StartRopeTrace();
@@ -351,11 +377,18 @@ private:
 	void ResetDashCooldown();
 	void ResetLedgeGrabCooldown();
 
-	// Rope private 
+	// Rope private
 	FTimerHandle RopeTraceTimerHandle;
+	FTimerHandle RopeAutoClimbTimerHandle;
 	float RopeTraceElapsed = 0.0f;
+	float RopeChainPosition = 0.0f;
+	float RopeAttachElapsed = 0.0f;
 	FVector DefaultMeshRelativeLocation;
 	FRotator DefaultMeshRelativeRotation;
+	void OnCrouchButtonReleased();
+	bool DetectLedgeFromRopeTop(FVector& OutLedgeLoc, FVector& OutWallNormal, UPrimitiveComponent*& OutHitComponent) const;
+	bool CheckRopeBottomGroundDetach() const;
+	
 
 	// Internal state tracking
 	FVector2D CurrentMoveInput = FVector2D::ZeroVector;
